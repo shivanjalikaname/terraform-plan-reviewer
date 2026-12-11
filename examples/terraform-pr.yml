@@ -1,0 +1,39 @@
+# Copy to .github/workflows/terraform-pr.yml in your infrastructure repo.
+# Add the repository secret ANTHROPIC_API_KEY to get the AI summary; without it
+# (and on pull requests from forks, which never receive secrets) the rule checks still run.
+
+name: terraform-pr
+
+on:
+  pull_request:
+    paths: ["**.tf", "**.tfvars", ".terraform.lock.hcl"]
+
+permissions:
+  contents: read
+  pull-requests: write  # to post the review comment
+  id-token: write       # for cloud OIDC login, if your plan needs it
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      # Log in to your cloud here (OIDC recommended, no long-lived keys).
+
+      - run: terraform init -input=false
+      - run: terraform plan -input=false -lock=false -out=tfplan
+      - run: terraform show -json tfplan > plan.json
+
+      - uses: shivanjalikaname/terraform-plan-reviewer@v1
+        with:
+          plan-json: plan.json
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          fail-on: critical
+
+      # plan.json can contain secret values: never upload it as an artifact.
+      - if: always()
+        run: rm -f plan.json tfplan

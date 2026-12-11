@@ -1,0 +1,81 @@
+name: Terraform plan reviewer
+description: Rule checks plus a Claude-written review of a terraform plan, posted as one sticky PR comment
+author: shivanjalikaname
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  plan-json:
+    description: Path to the output of `terraform show -json tfplan`
+    required: true
+  anthropic-api-key:
+    description: Anthropic API key. Leave empty for rules-only reviews (e.g. on fork PRs).
+    required: false
+    default: ""
+  github-token:
+    description: Token used to create/update the PR comment
+    required: false
+    default: ${{ github.token }}
+  comment:
+    description: Post or update the PR comment ("true"/"false")
+    required: false
+    default: "true"
+  fail-on:
+    description: Fail the step at or above this risk (low, medium, high, critical). Empty = never.
+    required: false
+    default: ""
+  model:
+    description: Claude model id
+    required: false
+    default: claude-opus-5-5
+  effort:
+    description: Reasoning effort (low, medium, high, xhigh, max)
+    required: false
+    default: high
+  title:
+    description: Comment heading, useful when one PR plans several stacks
+    required: false
+    default: Terraform plan review
+
+outputs:
+  risk:
+    description: Overall risk (low, medium, high, critical)
+    value: ${{ steps.review.outputs.risk }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install
+      shell: bash
+      run: pip install --quiet "${{ github.action_path }}"
+
+    - name: Review plan
+      id: review
+      shell: bash
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        PLAN_JSON: ${{ inputs.plan-json }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        MODEL: ${{ inputs.model }}
+        EFFORT: ${{ inputs.effort }}
+        TITLE: ${{ inputs.title }}
+        COMMENT: ${{ inputs.comment }}
+        EVENT: ${{ github.event_name }}
+      run: |
+        args=("$PLAN_JSON" --model "$MODEL" --effort "$EFFORT" --title "$TITLE")
+        [[ "$COMMENT" == "true" && "$EVENT" == pull_request* ]] && args+=(--comment)
+        [[ -n "$FAIL_ON" ]] && args+=(--fail-on "$FAIL_ON")
+        set +e
+        tf-plan-review "${args[@]}" -f json -o "$RUNNER_TEMP/plan-review.json"
+        rc=$?
+        set -e
+        risk=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["risk"])' "$RUNNER_TEMP/plan-review.json")
+        echo "risk=$risk" >> "$GITHUB_OUTPUT"
+        echo "Plan risk: $risk"
+        exit $rc
